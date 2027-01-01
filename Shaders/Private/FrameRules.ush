@@ -1,0 +1,47 @@
+// What all passes of a game's frame share. The files that end in Rules hold what the graphics card does with a frame, whatever engine
+// draws it: the colour numbers' sheet read by SheetAt, the colour sets in Colours, and DisplayPixels, how many pixels of the display a pixel
+// of the game covers, are declared by the file that includes them, as is all else they name. A texture holds what PlaceInPixel makes as a
+// PLACE_HELD, which Held writes and PLACE_AT reads.
+
+#pragma once
+
+int3 ColourOf(uint Set, uint Number)
+{
+	const uint Colour = Colours[Set * 256 + Number];
+	return int3(uint3(Colour, Colour >> 8, Colour >> 16) & 0xff);
+}
+
+float3 Shown(int3 Colour)
+{
+	return float3(Colour) / 255.0;
+}
+
+int3 Read(float3 Pixel)
+{
+	return int3(Pixel * 255.0 + 0.5);
+}
+
+// Where in a pixel of the game a pixel of the display lies, its middle in sixteenths of the way across and down. In counts pixels of the
+// display from a corner of the game's grid, whose pixels are so large. Above that stands how far in front it is: 0 for the ground, then by the
+// order things are drawn in. The two highest bits tell whose pixels they are: 0 for the frame's, 1 and 2 for those of OwnPixels. The one
+// below them tells whether what shines lights it up.
+static const uint GridShift = 30;
+static const uint LitShift = 29;
+
+uint PlaceInPixel(int2 In, int2 Pixels, uint InFront)
+{
+	const int2 Place = (In * 2 + 1) * 8 / Pixels;
+	return uint(Place.x | Place.y << 4) | InFront << 8;
+}
+
+// The corners of a box as two triangles, 0 1 2 and 2 1 3, in pixels of the target.
+int2 CornerOf(uint VertexId, int4 Box)
+{
+	const uint Point = VertexId < 3 ? VertexId : (VertexId == 3 ? 2 : (VertexId == 4 ? 1 : 3));
+	return Box.xy + int2(Point & 1, Point >> 1) * Box.zw;
+}
+
+float4 PositionOf(int2 At)
+{
+	return float4(float2(At) * PerTargetPixel * float2(1, -1) + float2(-1, 1), 0, 1);
+}

@@ -1,0 +1,204 @@
+// What a player can have done to a finished picture on its way to the window: steps smoothed, a glow around what shines, its light on what
+// is near, the look of a picture tube. None of it is there unless it is asked for.
+
+#pragma once
+
+#include "FrameRules.ush"
+#include "Steps.ush"
+
+void MainVS(uint VertexId : SV_VertexID, out float4 OutPosition : SV_POSITION)
+{
+	OutPosition = PositionOf(CornerOf(VertexId, Window));
+}
+
+float3 PictureAt(int2 At)
+{
+	return Picture.Load(int3(clamp(At, 0, Window.zw - 1), 0)).rgb;
+}
+
+// The steps -------------------------------------------------------------------------------------------------------------
+
+// A pixel's neighbours are found a pixel of the game further on, whatever layer they are of.
+
+// Where grids meet, the shape there is belongs to what lies in front, and so does the grid its steps are smoothed by.
+uint InFront(uint One, uint Other)
+{
+	static const uint Order = (1u << LitShift) - 1;
+	return (Other & Order) >> 8 > (One & Order) >> 8 && ((One ^ Other) & 0xff) != 0 ? Other : One;
+}
+
+int2 PixelsOf(uint Grid)
+{
+	return Grid == 0 ? DisplayPixels : (Grid == 1 ? OwnPixels.xy : OwnPixels.zw);
+}
+
+// From a pixel's middle, half a pixel to each side.
+float2 PlaceOf(uint Packed)
+{
+	return (float2(Packed & 0xf, Packed >> 4 & 0xf) + 0.5) / 16.0 - 0.5;
+}
+
+// What lies behind everything has no steps: it was looked up for each pixel of the display.
+static const uint LastBehind = 0xff;
+
+void SmoothPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0)
+{
+	const int2 At = int2(SvPosition.xy) - Window.xy;
+	const uint Grid = PLACE_AT(Places, At);
+	const int2 Pixels = PixelsOf(Grid >> GridShift);
+	// Five by five pixels, row by row. All are looked at but those at the corners, first the one in the middle and its four sides.
+	float3 Near[25];
+	const float3 Own = PictureAt(At), Right = PictureAt(At + int2(Pixels.x, 0)), Below = PictureAt(At + int2(0, Pixels.y)), Left = PictureAt(At - int2(Pixels.x, 0)),
+		Above = PictureAt(At - int2(0, Pixels.y));
+	Near[12] = Weighed(Own);
+	Near[13] = Weighed(Right);
+	Near[17] = Weighed(Below);
+	Near[11] = Weighed(Left);
+	Near[7] = Weighed(Above);
+	OutColour = float4(Own, 0);
+	// An edge at a corner is one across and down. Most of a picture has none.
+	BRANCH
+	if ((IsSame(Near[12], Near[11]) && IsSame(Near[12], Near[13])) || (IsSame(Near[12], Near[7]) && IsSame(Near[12], Near[17])))
+	{
+		return;
+	}
+	uint Grids[9];
+	UNROLL
+	for (int Place = 0; Place < 9; ++Place)
+	{
+		Grids[Place] = PLACE_AT(Places, At + (int2(Place % 3, Place / 3) - 1) * Pixels);
+	}
+	UNROLL
+	for (int Index = 1; Index < 24; ++Index)
+	{
+		const int2 Way = int2(Index % 5, Index / 5) - 2;
+		if (abs(Way.x) + abs(Way.y) > 1 && abs(Way.x) + abs(Way.y) < 4)
+		{
+			Near[Index] = Weighed(PictureAt(At + Way * Pixels));
+		}
+	}
+
+	const float2 Soft = 1.0 / float2(Pixels);
+	const float Width = max(Soft.x, Soft.y);
+	const float3 Sides[5] = {Right, Below, Left, Above, Right};
+	float3 Colour = Own;
+	#define GRID(X, Y) Grids[dot(Turned(int2(X, Y), Quarters) + 1, int2(1, 3))]
+	#define NEAR(X, Y) Near[dot(Turned(int2(X, Y), Quarters) + 2, int2(1, 5))]
+	UNROLL
+	for (uint Quarters = 0; Quarters < 4; ++Quarters)
+	{
+		const uint Front = InFront(InFront(InFront(Grid, GRID(1, 0)), GRID(0, 1)), GRID(1, 1));
+		const float2 Side = SideOf(PlaceOf(Front), Quarters);
+		BRANCH
+		if ((Grid | GRID(1, 0) | GRID(0, 1) | GRID(1, 1)) > LastBehind && IsNear(Side, Width) && !IsSame(NEAR(0, 0), NEAR(1, 0)) && !IsSame(NEAR(0, 0), NEAR(0, 1)))
+		{
+			const FAround Around = {NEAR(0, 0), NEAR(0, -1), NEAR(1, -1), NEAR(-1, 0), NEAR(1, 0), NEAR(-1, 1), NEAR(0, 1), NEAR(1, 1), NEAR(2, 0), NEAR(2, 1), NEAR(0, 2), NEAR(1, 2)};
+			Colour = lerp(Colour, IsOfRight(Around) ? Sides[Quarters] : Sides[Quarters + 1], ShareBeyond(Around, Side, Width));
+		}
+	}
+	#undef NEAR
+	#undef GRID
+	OutColour = float4(Colour, 0);
+}
+
+// The glow --------------------------------------------------------------------------------------------------------------
+
+void ShrinkPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0)
+{
+	const float2 Middle = SvPosition.xy * 4;
+	float3 Sum = 0;
+	for (int Index = 0; Index < 4; ++Index)
+	{
+		Sum += SMOOTH_AT(Glow, (Middle + float2(Index & 1, Index >> 1) * 2 - 1) * PerGlowPixel).rgb;
+	}
+	OutColour = float4(Sum / 4, 0);
+}
+
+void SpreadPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0)
+{
+	static const float Weights[5] = {0.2042, 0.1802, 0.1238, 0.0662, 0.0276};
+	float3 Sum = 0;
+	for (int Index = -4; Index <= 4; ++Index)
+	{
+		Sum += Weights[abs(Index)] * SMOOTH_AT(Glow, clamp(SvPosition.xy + Index * GlowStep, GlowBounds.xy, GlowBounds.zw) * PerGlowPixel).rgb;
+	}
+	OutColour = float4(Sum, 0);
+}
+
+// The way out -----------------------------------------------------------------------------------------------------------
+
+float Brightness(float3 Colour)
+{
+	return dot(Colour, float3(0.299, 0.587, 0.114));
+}
+
+float LightAt(float2 Place)
+{
+	return Brightness(SMOOTH_AT(Light, Place).rgb);
+}
+
+// A surface gives back some of its own colour more. The painted shades tell how it is shaped: what is bright stands out, so the sides of it
+// that look at the light get more, and the others less.
+float3 Lit(float3 Colour, int2 At)
+{
+	const uint There = PLACE_AT(Places, clamp(At, 0, Window.zw - 1));
+	if ((There >> LitShift & 1) == 0)
+	{
+		return Colour;
+	}
+	const float2 Place = (float2(At) + 0.5) * PerPicturePixel;
+	const float3 Coming = SMOOTH_AT(Light, Place).rgb * 60;
+	if (all(Coming * LightStrength < 0.004))
+	{
+		return Colour;
+	}
+	const float2 Near = PerLightPixel * 2;
+	const float2 Up = float2(LightAt(Place + float2(Near.x, 0)) - LightAt(Place - float2(Near.x, 0)), LightAt(Place + float2(0, Near.y)) - LightAt(Place - float2(0, Near.y)));
+	const float2 Way = Up / max(length(Up), 0.0005);
+	const int2 Pixels = PixelsOf(There >> GridShift);
+	const float2 Rises = float2(Brightness(PictureAt(At + int2(Pixels.x, 0))) - Brightness(PictureAt(At - int2(Pixels.x, 0))),
+		Brightness(PictureAt(At + int2(0, Pixels.y))) - Brightness(PictureAt(At - int2(0, Pixels.y))));
+	const float Facing = clamp(1 - dot(Rises, Way) * 1.5, 0.35, 1.8);
+	const float3 More = 1 - exp(-Coming * LightStrength * Facing);
+	// What is black stays nearly so.
+	return 1 - (1 - Colour) * (1 - saturate(More * (0.1 + Colour * 1.3) * 0.75));
+}
+
+float3 InLight(float3 Colour)
+{
+	return Colour * Colour;
+}
+
+// A beam goes over the glass line by line. It softens a picture from side to side, is thicker where it is brighter, and is seen through stripes of three colours.
+float3 OnTube(int2 At)
+{
+	static const float Weights[3] = {0.42, 0.24, 0.05};
+	float3 Sum = 0;
+	for (int Index = -2; Index <= 2; ++Index)
+	{
+		Sum += Weights[abs(Index)] * InLight(PictureAt(At + int2(Index * max(DisplayPixels.x / 2, 1), 0)));
+	}
+	const float Line = frac((At.y + 0.5) * TubeLines / DisplayPixels.y) - 0.5;
+	const float3 Thick = lerp(0.3, 0.55, sqrt(saturate(Sum)));
+	const float3 Beam = exp(-Line * Line / (2 * Thick * Thick));
+	const float3 Stripes = lerp(0.78, 1.0, float3(At.x % 3 == 0, At.x % 3 == 1, At.x % 3 == 2));
+	return sqrt(saturate(Sum * Beam * Stripes * 1.36));
+}
+
+void OutPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0)
+{
+	const int2 At = int2(SvPosition.xy) - Window.xy;
+	float3 Colour = TubeLines > 0 ? OnTube(At) : PictureAt(At);
+	if (LightStrength > 0)
+	{
+		Colour = Lit(Colour, At);
+	}
+	if (GlowStrength > 0)
+	{
+		const float2 Place = (float2(At) + 0.5) * PerPicturePixel;
+		const float3 Shine = (SMOOTH_AT(Glow, Place).rgb + SMOOTH_AT(WideGlow, Place).rgb) * GlowStrength;
+		// As light through a veil: what is bright already gets hardly brighter.
+		Colour = 1 - (1 - Colour) * (1 - saturate(Shine));
+	}
+	OutColour = float4(Colour, 0);
+}

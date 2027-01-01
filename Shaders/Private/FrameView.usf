@@ -1,0 +1,26 @@
+// The water and the light the pictures of a frame's views go through (FrameViewRules.ush), as Unreal binds them.
+
+#include "FrameCommon.ush"
+
+// The view's window in the target.
+int4 View;
+
+Texture2D<float4> Picture;
+#if FOR_LOOK
+Texture2D<uint> PicturePlaces;
+#endif
+// Where the view begins in the picture.
+int2 PictureCorner;
+
+// The first row of water from the view's top; none where it is not above the view's end.
+int WaterSurface;
+// To a row of the game's pixels, the places of the wave it begins at: aside in the lowest byte, down in the next.
+StructuredBuffer<uint> WaterRows;
+StructuredBuffer<int> WaterWave;
+uint WaterColours;
+
+// Row by row, as many to a row as the view has cells and one more; no cells where all of the view is fully lit.
+StructuredBuffer<uint> LightCorners;
+int LightAcross;
+
+#include "FrameViewRules.ush"

@@ -1,0 +1,39 @@
+// What a player can have done to a finished picture (FrameLookRules.ush), as Unreal binds it.
+
+#include "FrameCommon.ush"
+
+Texture2D<float4> Picture;
+// Where in its pixel of the game each pixel of the picture lies, and how far in front: PlaceInPixel. Whatever moves by less than a pixel of
+// the game has a grid of its own.
+Texture2D<uint> Places;
+Texture2D<float4> Glow;
+SamplerState Smoothly;
+
+// The size of the picture, and where it begins in the target.
+int4 Window;
+// How large the pixels are of what lies over the level in others than its own: of one size, and of another.
+int4 OwnPixels;
+
+float2 PerGlowPixel;
+// How far apart the places are that a pass looks at, in one direction.
+float2 GlowStep;
+// The middles of the first and the last pixel it may look at.
+float4 GlowBounds;
+
+Texture2D<float4> WideGlow;
+// 0 where nothing shines or it is not to be seen.
+float GlowStrength;
+float2 PerPicturePixel;
+// Lines a tube draws for a row of the game; 0 for a picture without one.
+int TubeLines;
+
+// How bright it is around what shines, far from it as well, and in no way cut off where it is brightest.
+Texture2D<float4> Light;
+float2 PerLightPixel;
+// 0 where nothing shines or it is not to be seen.
+float LightStrength;
+
+// What a texture holds between its pixels.
+#define SMOOTH_AT(Texture, Place) Texture.SampleLevel(Smoothly, Place, 0)
+
+#include "FrameLookRules.ush"

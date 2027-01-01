@@ -1,0 +1,27 @@
+// What all passes of a game's frame share, as Unreal binds it.
+
+#pragma once
+
+#include "/Engine/Public/Platform.ush"
+
+Texture2D<uint> Sheet;
+// 256 to a set, red in the lowest byte.
+StructuredBuffer<uint> Colours;
+int2 Corner;
+float2 PerTargetPixel;
+int2 DisplayPixels;
+
+uint SheetAt(int2 Place)
+{
+	return Sheet.Load(int3(Place, 0));
+}
+
+#define PLACE_HELD uint
+#define PLACE_AT(Texture, At) Texture.Load(int3(At, 0))
+
+uint Held(uint Place)
+{
+	return Place;
+}
+
+#include "FrameRules.ush"

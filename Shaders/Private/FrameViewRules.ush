@@ -1,0 +1,78 @@
+// The views of a game's frame: the water and the light their pictures go through. In whole numbers throughout, as the core's own raster
+// (Presentation/ColourRaster) calculates them. What lies behind all that is drawn in them is in FrameBehind.usf.
+
+#pragma once
+
+#include "FrameRules.ush"
+
+void MainVS(uint VertexId : SV_VertexID, out float4 OutPosition : SV_POSITION)
+{
+	OutPosition = PositionOf(CornerOf(VertexId, View));
+}
+
+// Water and light -------------------------------------------------------------------------------------------------------
+
+static const int LightRows = 16;
+static const int CellSize = 8;
+static const int FullLight = 64;
+
+int3 PictureAt(int2 In)
+{
+	return Read(Picture.Load(int3(PictureCorner + In, 0)).rgb);
+}
+
+// What water shows of the picture where it stands before it.
+int2 BehindWater(int2 In)
+{
+	const int2 Pixel = In / DisplayPixels;
+	const uint Row = WaterRows[Pixel.y];
+	const uint Quarter = uint(Pixel.x) / 4;
+	const int2 Wave = int2(WaterWave[(Row + Quarter * 4) & 0xff], WaterWave[((Row >> 8) + Quarter) & 0xff]);
+	return clamp(In + ((Wave >> 8) + int2(0, 5)) * DisplayPixels, 0, View.zw - 1);
+}
+
+int3 Watered(int2 In)
+{
+	const int2 Pixel = In / DisplayPixels;
+	const uint Row = WaterRows[Pixel.y];
+	const uint Quarter = uint(Pixel.x) / 4;
+	const int2 Wave = int2(WaterWave[(Row + Quarter * 4) & 0xff], WaterWave[((Row >> 8) + Quarter) & 0xff]);
+	const int3 Glint = ColourOf(WaterColours, uint((Wave.x + Wave.y + 0x800) >> 7));
+	const int Lighter = max(LightRows - (In.y - WaterSurface) / DisplayPixels.y, 0);
+	return min(((PictureAt(BehindWater(In)) + Glint + 1) >> 1) + int3(uint3(Lighter, Lighter, Lighter) * 255 / uint3(62, 63, 31)), 255);
+}
+
+// The light counts 256 to a step.
+int3 Lit(int3 Unlit, int Light)
+{
+	const int Full = FullLight * 256;
+	const int WhitensFrom = Full - 2 * 256;
+	const int White = Light > Full ? (Light - WhitensFrom) * (Light - WhitensFrom) / 1019773 : 0;
+	return min((Unlit * Light + Full / 2) / Full + White, 255);
+}
+
+void FinishPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0
+#if FOR_LOOK
+	, out PLACE_HELD OutPlace : SV_Target1
+#endif
+)
+{
+	const int2 In = int2(SvPosition.xy) - View.xy;
+	int3 Colour = In.y >= WaterSurface ? Watered(In) : PictureAt(In);
+	if (LightAcross > 0)
+	{
+		const int2 Cell = CellSize * DisplayPixels;
+		const int2 Part = In % Cell;
+		const int First = In.y / Cell.y * LightAcross + In.x / Cell.x;
+		const int4 Around = int4(LightCorners[First], LightCorners[First + 1], LightCorners[First + LightAcross], LightCorners[First + LightAcross + 1]);
+		if (any(Around != FullLight))
+		{
+			const int2 Sides = Around.xz * (Cell.x - Part.x) + Around.yw * Part.x;
+			Colour = Lit(Colour, (Sides.x * (Cell.y - Part.y) + Sides.y * Part.y) * 256 / (Cell.x * Cell.y));
+		}
+	}
+	OutColour = float4(Shown(Colour), 0);
+#if FOR_LOOK
+	OutPlace = Held(PLACE_AT(PicturePlaces, PictureCorner + (In.y >= WaterSurface ? BehindWater(In) : In)));
+#endif
+}

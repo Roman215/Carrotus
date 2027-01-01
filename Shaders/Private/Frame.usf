@@ -1,0 +1,17 @@
+// The rectangles of a game's frame (FrameQuadRules.ush), as Unreal binds them.
+
+#include "FrameCommon.ush"
+
+// Three to a quad: its box; its place in the sheet, the step across and the ink; its mask's place in the sheet, then its colour
+// set, the quarters that are put down and that stay, and those that shine; and how many pixels of the display one of the sheet's covers.
+StructuredBuffer<int4> Quads;
+uint FirstQuad;
+
+// For what is seen bent: the picture so far, and the part of it that may be looked at.
+Texture2D<float4> Behind;
+int4 SeenThrough;
+
+// The colours of a sky's rows go over into each other.
+uint bSmoothsRows;
+
+#include "FrameQuadRules.ush"

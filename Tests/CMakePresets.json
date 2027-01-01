@@ -1,0 +1,27 @@
+{
+	"version": 6,
+	"configurePresets": [
+		{
+			"name": "windows",
+			"displayName": "Windows (MSVC)",
+			"generator": "Visual Studio 18 2026",
+			"binaryDir": "${sourceDir}/../out/tests/windows",
+			"condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+		},
+		{
+			"name": "windows-checked",
+			"displayName": "Windows (MSVC), stopping at reads and writes outside of what was allocated",
+			"inherits": "windows",
+			"binaryDir": "${sourceDir}/../out/tests/windows-checked",
+			"cacheVariables": { "CARROTUS_CHECK_ADDRESSES": "ON" }
+		}
+	],
+	"buildPresets": [
+		{ "name": "windows", "configurePreset": "windows", "configuration": "Release" },
+		{ "name": "windows-checked", "configurePreset": "windows-checked", "configuration": "Release" }
+	],
+	"testPresets": [
+		{ "name": "windows", "configurePreset": "windows", "configuration": "Release", "output": { "outputOnFailure": true }, "execution": { "jobs": 0 } },
+		{ "name": "windows-checked", "configurePreset": "windows-checked", "configuration": "Release", "output": { "outputOnFailure": true }, "execution": { "jobs": 0 } }
+	]
+}

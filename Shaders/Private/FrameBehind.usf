@@ -1,0 +1,36 @@
+// What lies flat behind all that is drawn in a view of a game's frame (FrameBehindRules.ush), as Unreal binds it.
+
+#include "FrameCommon.ush"
+
+// The view's window in the target.
+int4 View;
+
+// To a row of the game's pixels: where it begins in the picture, across and down, the step to the next pixel, and how many of 63
+// parts of its colour are left.
+StructuredBuffer<int4> GroundRows;
+int2 GroundPlace;
+int3 GroundFar;
+
+// What lies under the middle of the view, the column and row where that is seen, and how much all sways.
+float2 GroundMiddle;
+float2 GroundSeenAt;
+float GroundSway;
+
+// Where the tiles' numbers are, and where the tiles side by side and how far those go.
+int2 FloorMap;
+int3 FloorTiles;
+// As the core's FFrameFloor has them, with rows counted from the first that shows it.
+float2 FloorPlace;
+float2 FloorSeenAt;
+float FloorHorizon;
+float2 FloorAhead;
+float2 FloorAside;
+int FloorKnown;
+int FloorEvery;
+float4 FloorShadow;
+
+int2 BackdropPlace;
+// How far a pixel to the right leads in the picture, across and down, in 65536ths of its pixels.
+int2 BackdropStep;
+
+#include "FrameBehindRules.ush"

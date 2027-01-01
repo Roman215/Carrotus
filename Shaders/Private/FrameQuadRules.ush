@@ -1,0 +1,124 @@
+// A game's frame: rectangles of colour numbers out of one sheet, each in its ink, over one another in order. It comes to
+// the same picture as the core's own raster (Presentation/ColourRaster): to the pixel, and where something is seen through to a
+// step of its colours.
+
+#pragma once
+
+#include "FrameRules.ush"
+
+static const uint IntsPerQuad = 3;
+static const uint UpperHalf = 0x80;
+static const int BendCentre = 128;
+// So little more takes a colour halfway between two to the brighter one, as in the core, and changes no other.
+static const float RoundsUp = 0.125 / 255.0;
+// As the core's BubbleTint.
+static const int3 Tint = int3(-7 * 255 / 31, 7 * 255 / 63, 10 * 255 / 31);
+
+void MainVS(uint VertexId : SV_VertexID, uint QuadId : SV_InstanceID, out float4 OutPosition : SV_POSITION,
+	out nointerpolation int2 OutCorner : TEXCOORD0, out nointerpolation int4 OutPlace : TEXCOORD1, out nointerpolation int4 OutMask : TEXCOORD2,
+	out nointerpolation int4 OutPixels : TEXCOORD3)
+{
+	const uint Quad = FirstQuad + QuadId;
+	const uint First = Quad * IntsPerQuad;
+	int4 Box = Quads[First];
+	Box.xy += Corner;
+	OutPlace = Quads[First + 1];
+	OutMask = int4(Quads[First + 2].xyz, Quad + 1);
+	const int Pixels = Quads[First + 2].w;
+	// Whose they are, and whether they are lit, as FrameCommon has it.
+	OutPixels = int4(Pixels & 0xff, Pixels >> 8 & 0xff, int(uint(Pixels >> 16 & 0xff) << GridShift | uint(Pixels >> 24) << LitShift), Box.w);
+	OutCorner = Box.xy;
+	OutPosition = PositionOf(CornerOf(VertexId, Box));
+}
+
+// The sheet's number at a place counted in parts of its pixels. Half a part more keeps the quotient off the whole numbers, where
+// rounding could take it to either side.
+uint NumberAt(int2 Place, int2 Pixels)
+{
+	return SheetAt(floor((float2(Place) + 0.5) / float2(Pixels)));
+}
+
+uint InkOn(uint Number, uint Ink)
+{
+	return (Number & (Ink >> 16 & 0xff)) | Ink >> 24;
+}
+
+#if FOR_LOOK
+
+// A sky has a colour to a row, or to each two. Where one is not far from the next the colours go over into each other, evenly over two rows.
+// Place is the first row's in the sheet, in parts of a pixel, and Rows how many of these the sky goes on.
+float3 BetweenRows(uint Set, uint Ink, float3 Own, int2 Place, int Down, int Rows, int Pixels)
+{
+	static const float Near = 0.12;
+	const float At = (Place.y + Down + 0.5) / Pixels;
+	const int Row = int(floor(At));
+	const int2 Around = clamp(int2(Row - 1, Row + 1), Place.y / Pixels, (Place.y + Rows - 1) / Pixels);
+	const float2 Shares = float2(1 - (At - Row), At - Row) / 2;
+	float3 Colour = Own;
+	for (int Side = 0; Side < 2; ++Side)
+	{
+		const float3 Other = Shown(ColourOf(Set, InkOn(SheetAt(int2(Place.x, Around[Side])), Ink)));
+		const float3 Off = abs(Other - Own);
+		Colour += max(Off.x, max(Off.y, Off.z)) < Near ? (Other - Own) * Shares[Side] : 0;
+	}
+	return Colour;
+}
+
+#endif
+
+// The alpha is how much stays of what is below.
+void MainPS(float4 SvPosition : SV_POSITION, nointerpolation int2 QuadCorner : TEXCOORD0, nointerpolation int4 Place : TEXCOORD1,
+	nointerpolation int4 Mask : TEXCOORD2, nointerpolation int4 Pixels : TEXCOORD3, out float4 OutColour : SV_Target0
+#if FOR_LOOK
+	, out PLACE_HELD OutPlace : SV_Target1, out float4 OutShine : SV_Target2
+#endif
+)
+{
+	const int2 In = int2(SvPosition.xy) - QuadCorner;
+	if (Mask.x >= 0 && NumberAt(Mask.xy + In, Pixels.xy) < UpperHalf)
+	{
+		discard;
+	}
+	const uint Ink = uint(Place.w);
+	const uint Number = NumberAt(Place.xy + int2(In.x * Place.z, In.y), Pixels.xy);
+	if (Number >= (Ink & 0xff) && Number <= (Ink >> 8 & 0xff))
+	{
+		discard;
+	}
+	const uint Laid = uint(Mask.z);
+	const float2 Quarters = float2(Laid >> 8 & 0xff, Laid >> 16 & 0xff) / 4.0;
+	float3 Colour = Shown(ColourOf(Laid & 0xff, InkOn(Number, Ink)));
+#if FOR_LOOK
+	BRANCH
+	if (bSmoothsRows != 0 && Place.z == 0)
+	{
+		Colour = BetweenRows(Laid & 0xff, Ink, Colour, int2(Place.x / Pixels.x, Place.y), In.y, Pixels.w, Pixels.y);
+	}
+#endif
+	OutColour = float4(Colour * Quarters.x + RoundsUp, Quarters.y);
+#if FOR_LOOK
+	const int Across = Place.x % Pixels.x;
+	const int2 Its = int2(Place.z > 0 ? Across + In.x : (Place.z < 0 ? Pixels.x - 1 - Across + In.x : In.x), Place.y + In.y) % Pixels.xy;
+	OutPlace = Held(PlaceInPixel(Its, Pixels.xy, uint(Mask.w)) | uint(Pixels.z));
+	OutShine = float4(OutColour.rgb * float(Laid >> 24) / 4.0, Quarters.y);
+#endif
+}
+
+// What lies behind a bubble or a pane: the sheet tells how far to the right to look, and at the mask's place how far down. A pane shows
+// some quarters of it, a bubble all of it with a tint.
+void BendPS(float4 SvPosition : SV_POSITION, nointerpolation int2 QuadCorner : TEXCOORD0, nointerpolation int4 Place : TEXCOORD1,
+	nointerpolation int4 Mask : TEXCOORD2, nointerpolation int4 Pixels : TEXCOORD3, out float4 OutColour : SV_Target0)
+{
+	const int2 At = int2(SvPosition.xy);
+	const int2 In = At - QuadCorner;
+	const int Across = int(NumberAt(Place.xy + In, Pixels.xy));
+	if (Across == 0)
+	{
+		discard;
+	}
+	const int2 From = At + (int2(Across, int(NumberAt(Mask.xy + In, Pixels.xy))) - BendCentre) * Pixels.xy;
+	const bool bInside = all(From >= SeenThrough.xy) && all(From < SeenThrough.xy + SeenThrough.zw);
+	const int3 Seen = bInside ? Read(Behind.Load(int3(From, 0)).rgb) : int3(0, 0, 0);
+	const int Quarters = Mask.z >> 16 & 0xff;
+	OutColour = float4(Shown(Quarters != 0 ? (Seen * Quarters + 2) / 4 : bInside ? clamp(Seen + Tint, 0, 255) : Seen), 0);
+}

@@ -1,0 +1,298 @@
+// What lies flat behind all that is drawn in a view of a game's frame. In whole numbers, as the core's own raster (Presentation/ColourRaster)
+// calculates it, except where it is looked up FINELY, for each pixel of the display instead of for each of the game. A floor always is.
+
+#pragma once
+
+#include "FrameRules.ush"
+#include "Steps.ush"
+
+// Finer than the game's pixels ------------------------------------------------------------------------------------------
+
+// The column and row of the game that the middle of a pixel of the display lies in, those of a pixel's own middle being whole.
+float2 FinePlaceOf(int2 In)
+{
+	return (float2(In) + 0.5) / float2(DisplayPixels) - 0.5;
+}
+
+// The pixels of a picture have sides at least this soft, in parts of one.
+static const float Hardest = 0.0001;
+
+// The ground ------------------------------------------------------------------------------------------------------------
+
+int3 GroundAt(int4 Row, int U)
+{
+	const int3 Whole = 63;
+	const int3 Own = ColourOf(0, SheetAt(GroundPlace + int2(U & 0xff, Row.y)));
+	return min(int3(uint3(Own * Row.w + GroundFar * (Whole - Row.w)) / 63), 0xf7);
+}
+
+#if FINELY
+
+float3 GroundBetween(float2 Place)
+{
+	const int2 First = int2(floor(Place - 0.5));
+	const float2 Share = Place - 0.5 - float2(First);
+	#define GROUND(X, Y) Shown(ColourOf(0, SheetAt(GroundPlace + (First + int2(X, Y) & 0xff))))
+	return lerp(lerp(GROUND(0, 0), GROUND(1, 0), Share.x), lerp(GROUND(0, 1), GROUND(1, 1), Share.x), Share.y);
+	#undef GROUND
+}
+
+// As the core's FindGroundRows has it, between the rows too.
+float3 GroundIn(int2 In)
+{
+	static const float PerAngle = 6.2831853 / 1024;
+	static const int MostLooks = 8;
+	const float2 At = FinePlaceOf(In);
+	const float Down = At.y - GroundSeenAt.y;
+	const float Away = abs(Down) + 8;
+	const float Swing = sin((Down + GroundSway * 8) * PerAngle) * GroundSway;
+	const float Step = 60 / Away;
+	const float2 Place = GroundMiddle + float2((At.x - GroundSeenAt.x) * Step + At.x * Swing / 16384 - Swing / 16, Down * Step * 32 + Swing / 8);
+	// Rows far away skip much of the picture.
+	const float Skipped = 60 * 32 * 8 / (Away * Away * DisplayPixels.y);
+	const int Looks = clamp(int(ceil(Skipped)), 1, MostLooks);
+	float3 Sum = 0;
+	for (int Look = 0; Look < Looks; ++Look)
+	{
+		Sum += GroundBetween(Place + float2(0, ((Look + 0.5) / Looks - 0.5) * Skipped));
+	}
+	const int LastRow = View.w / DisplayPixels.y - 1;
+	const int Row = int(floor(At.y));
+	const float Fade = lerp(float(GroundRows[clamp(Row, 0, LastRow)].w), float(GroundRows[clamp(Row + 1, 0, LastRow)].w), At.y - Row) / 63;
+	return min(lerp(Shown(GroundFar), Sum / Looks, Fade), 0xf7 / 255.0);
+}
+
+#else
+
+// Colours are looked up every fourth pixel, and blended in between.
+float3 GroundIn(int2 Pixel)
+{
+	const uint2 In = uint2(Pixel) / uint2(DisplayPixels);
+	const int4 Row = GroundRows[In.y];
+	const int Cell = Row.x + int(In.x / 32 * 32) * Row.z;
+	const int Stop = int(In.x % 32 / 4 * 4);
+	const int3 From = GroundAt(Row, (Cell >> 16) + ((Stop * Row.z + 0x8000) >> 16));
+	const int3 To = GroundAt(Row, (Cell >> 16) + (((Stop + 4) * Row.z + 0x8000) >> 16));
+	const int3 Middle = (From + To) >> 1;
+	const uint Between = In.x % 4;
+	const int3 Twice = Between == 0 ? 2 * From : (Between == 1 ? From + Middle : (Between == 2 ? From + To : To + Middle));
+	return Shown(Twice >> 1);
+}
+
+#endif
+
+void GroundPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0
+#if FOR_LOOK
+	, out PLACE_HELD OutPlace : SV_Target1
+#endif
+)
+{
+	const int2 In = int2(SvPosition.xy) - View.xy;
+	OutColour = float4(GroundIn(In), 0);
+#if FOR_LOOK
+	OutPlace = Held(PlaceInPixel(In % DisplayPixels, DisplayPixels, 0));
+#endif
+}
+
+// The floor and the backdrop, as pictures -------------------------------------------------------------------------------
+
+static const int FloorTileSize = 32;
+static const int FloorMapSize = 256;
+static const uint AllOfIt = 0xff;
+// A shadow leaves the ground its first colours, the dark ones.
+static const uint InShadow = 3;
+
+float3 FloorAt(int2 Pixel, uint Kept)
+{
+	const int2 First = int2(floor(FloorPlace)) - FloorKnown / 2;
+	const uint2 Its = uint2(First + (Pixel - First & (FloorKnown - 1)) & (FloorMapSize * FloorTileSize - 1));
+	const uint Tile = SheetAt(FloorMap + Its / FloorTileSize);
+	return Shown(ColourOf(0, SheetAt(FloorTiles.xy + uint2(Tile * FloorTileSize & uint(FloorTiles.z - 1), 0) + Its % FloorTileSize) & Kept));
+}
+
+float3 FloorBetween(float2 Place, float2 Soft, uint Kept)
+{
+	const int2 First = int2(floor(Place - 0.5));
+	const float2 Share = saturate((Place - float2(First + 1)) / Soft + 0.5);
+	return lerp(lerp(FloorAt(First, Kept), FloorAt(First + int2(1, 0), Kept), Share.x),
+		lerp(FloorAt(First + int2(0, 1), Kept), FloorAt(First + int2(1, 1), Kept), Share.x), Share.y);
+}
+
+float3 BackdropAt(int2 Place)
+{
+	return Shown(ColourOf(0, SheetAt(BackdropPlace + (Place & 127))));
+}
+
+// Which of the two that can be enlarged a pass shows.
+static bool bShowsFloor = false;
+
+float3 SeenAt(int2 At)
+{
+	return bShowsFloor ? FloorAt(At, AllOfIt) : BackdropAt(At);
+}
+
+// The sides of its pixels are as soft as a pixel of the display is wide there, and the steps at their corners smooth. Four pixels are around a
+// place, of which it shows a share each: mostly all of one, and more beside a side.
+float3 Enlarged(float2 Place, float2 Soft)
+{
+	const int2 First = int2(floor(Place - 0.5));
+	const float2 Share = saturate((Place - float2(First + 1)) / Soft + 0.5);
+	const float Width = max(Soft.x, Soft.y);
+	#define WEIGHT_OF(Way) (((Way).x != 0 ? Share.x : 1 - Share.x) * ((Way).y != 0 ? Share.y : 1 - Share.y))
+	#define PLACE_IN(Pixel) clamp(Place - float2(Pixel) - 0.5, -0.5, 0.5)
+
+	float3 Colour = 0;
+	float3 Own[4];
+	UNROLL
+	for (int Each = 0; Each < 4; ++Each)
+	{
+		const int2 Way = int2(Each & 1, Each >> 1);
+		const float3 Its = SeenAt(First + Way);
+		Own[Each] = Weighed(Its);
+		Colour += WEIGHT_OF(Way) * Its;
+	}
+	const bool bEdgeAbove = !IsSame(Own[0], Own[1]), bEdgeBelow = !IsSame(Own[2], Own[3]), bEdgeLeft = !IsSame(Own[0], Own[2]), bEdgeRight = !IsSame(Own[1], Own[3]);
+
+	// Which corners there are steps at, a bit to each. A card is as long at all the places it goes through together as at the one with the most to
+	// do, so each has a list of its own, and no other work than what is in it.
+	uint Corners = 0;
+	UNROLL
+	for (int Index = 0; Index < 4; ++Index)
+	{
+		const int2 Way = int2(Index & 1, Index >> 1);
+		BRANCH
+		if (WEIGHT_OF(Way) > 0)
+		{
+			const int2 Pixel = First + Way;
+			const bool bAcross = Way.y == 0 ? bEdgeAbove : bEdgeBelow, bDown = Way.x == 0 ? bEdgeLeft : bEdgeRight;
+			const bool bOutside = !IsSame(Own[Index], Weighed(SeenAt(Pixel + int2(Way.x * 2 - 1, 0)))), bBeyond = !IsSame(Own[Index], Weighed(SeenAt(Pixel + int2(0, Way.y * 2 - 1))));
+			const bool bRight = Way.x == 0 ? bAcross : bOutside, bLeft = Way.x == 0 ? bOutside : bAcross;
+			const bool bBelow = Way.y == 0 ? bDown : bBeyond, bUp = Way.y == 0 ? bBeyond : bDown;
+			const float2 In = PLACE_IN(Pixel);
+			const uint Its = (bRight && bBelow && IsNear(SideOf(In, 0), Width) ? 1 : 0) | (bBelow && bLeft && IsNear(SideOf(In, 1), Width) ? 2 : 0)
+				| (bLeft && bUp && IsNear(SideOf(In, 2), Width) ? 4 : 0) | (bUp && bRight && IsNear(SideOf(In, 3), Width) ? 8 : 0);
+			Corners |= Its << Index * 4;
+		}
+	}
+
+	uint Last = 4;
+	float3 Before = 0;
+	LOOP
+	while (Corners != 0)
+	{
+		const uint Corner = firstbitlow(Corners);
+		Corners &= Corners - 1;
+		const uint Quarters = Corner & 3;
+		const int2 Way = int2(Corner >> 2 & 1, Corner >> 3);
+		const int2 Pixel = First + Way;
+		const int2 Right = Turned(int2(1, 0), Quarters), Down = Turned(int2(0, 1), Quarters);
+		const float3 Its = SeenAt(Pixel), OfRight = SeenAt(Pixel + Right), OfDown = SeenAt(Pixel + Down);
+		#define SEEN(X, Y) Weighed(SeenAt(Pixel + Right * (X) + Down * (Y)))
+		const FAround Around = {Weighed(Its), SEEN(0, -1), SEEN(1, -1), SEEN(-1, 0), Weighed(OfRight), SEEN(-1, 1), Weighed(OfDown), SEEN(1, 1), SEEN(2, 0), SEEN(2, 1), SEEN(0, 2), SEEN(1, 2)};
+		#undef SEEN
+		Before = Last == Corner >> 2 ? Before : Its;
+		Last = Corner >> 2;
+		const float3 Now = lerp(Before, IsOfRight(Around) ? OfRight : OfDown, ShareBeyond(Around, SideOf(PLACE_IN(Pixel), Quarters), Width));
+		Colour += WEIGHT_OF(Way) * (Now - Before);
+		Before = Now;
+	}
+	#undef PLACE_IN
+	#undef WEIGHT_OF
+	return Colour;
+}
+
+// The floor -------------------------------------------------------------------------------------------------------------
+
+void FloorPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0
+#if FOR_LOOK
+	, out PLACE_HELD OutPlace : SV_Target1
+#endif
+)
+{
+	static const int MostLooks = 8;
+	static const float EnlargedFrom = 0.5;
+
+	const int2 In = int2(SvPosition.xy) - View.xy;
+	const float2 At = FinePlaceOf(In);
+	const float Away = At.y - FloorHorizon;
+	const float Way = At.x - FloorSeenAt.x;
+	const bool bCoarse = FloorEvery > 1;
+	const float2 From = ((FloorSeenAt.y - At.y) * FloorAhead + (bCoarse ? floor((Way + 0.5) / FloorEvery) * FloorEvery : Way) * FloorAside) / Away;
+	const float2 Place = FloorPlace + From;
+	// So far apart on the ground lie two pixels of the display that are side by side, and two above one another.
+	const float2 Across = FloorAside / (Away * DisplayPixels.x);
+	const float2 Down = (FloorAhead + From) / (Away * DisplayPixels.y);
+	const int Looks = bCoarse ? 1 : clamp(int(ceil(max(abs(Down.x), abs(Down.y)))), 1, MostLooks);
+	const float2 Soft = bCoarse ? Hardest : clamp(abs(Across) + abs(Down) / Looks, Hardest, 1);
+	float3 Colour = 0;
+	BRANCH
+	if (!bCoarse && Looks == 1 && max(Soft.x, Soft.y) < EnlargedFrom)
+	{
+		bShowsFloor = true;
+		Colour = Enlarged(Place, Soft);
+	}
+	else
+	{
+		for (int Look = 0; Look < Looks; ++Look)
+		{
+			Colour += FloorBetween(Place + ((Look + 0.5) / Looks - 0.5) * Down, Soft, AllOfIt) / Looks;
+		}
+	}
+	BRANCH
+	if (FloorShadow.z > 0)
+	{
+		const float2 Aside = (At - FloorShadow.xy) / FloorShadow.zw;
+		const float Inside = 1 - dot(Aside, Aside);
+		const float PerPixel = 2 * length(Aside / (FloorShadow.zw * float2(DisplayPixels)));
+		const float Share = saturate(Inside / max(PerPixel, Hardest) + 0.5);
+		if (Share > 0)
+		{
+			Colour = lerp(Colour, FloorBetween(Place, Soft, InShadow), Share);
+		}
+	}
+	OutColour = float4(Colour, 0);
+#if FOR_LOOK
+	OutPlace = Held(PlaceInPixel(In % DisplayPixels, DisplayPixels, 0));
+#endif
+}
+
+// The backdrop ----------------------------------------------------------------------------------------------------------
+
+#if FINELY
+
+float3 BackdropIn(int2 In)
+{
+	const float2 Step = float2(BackdropStep) / 65536;
+	const float2 Way = FinePlaceOf(In) - float2(View.zw / DisplayPixels / 2);
+	const float2 Place = float2(Way.x * Step.x - Way.y * Step.y, Way.x * Step.y + Way.y * Step.x);
+	return Enlarged(Place, clamp((abs(Step.x) + abs(Step.y)) / float2(DisplayPixels), Hardest, 1));
+}
+
+#else
+
+// It goes on by whole pixels from the start of each cell of 32 pixels.
+float3 BackdropIn(int2 Pixel)
+{
+	const int2 In = Pixel / DisplayPixels;
+	const int2 Middle = View.zw / DisplayPixels / 2;
+	const int InCell = In.x & 31;
+	const int Across = In.x - InCell - Middle.x;
+	const int Down = In.y - Middle.y;
+	const int2 Start = int2(Across * BackdropStep.x - Down * BackdropStep.y, Across * BackdropStep.y + Down * BackdropStep.x) >> 16;
+	return BackdropAt(Start + InCell * BackdropStep / 0x10000);
+}
+
+#endif
+
+void BackdropPS(float4 SvPosition : SV_POSITION, out float4 OutColour : SV_Target0
+#if FOR_LOOK
+	, out PLACE_HELD OutPlace : SV_Target1
+#endif
+)
+{
+	const int2 In = int2(SvPosition.xy) - View.xy;
+	OutColour = float4(BackdropIn(In), 0);
+#if FOR_LOOK
+	OutPlace = Held(PlaceInPixel(In % DisplayPixels, DisplayPixels, 0));
+#endif
+}

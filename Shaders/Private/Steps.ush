@@ -1,0 +1,101 @@
+// How the steps of slanting and round lines are smoothed, after Hyllian's xBR. At each corner of a pixel it is asked whether an edge passes
+// there: colours differ less along an edge than across it. What lies beyond the edge takes the colour from there.
+
+#pragma once
+
+// Of colours that are to be taken for the same.
+static const float Alike = 0.06;
+// Differences that are equal come out a little apart from one card to another: less than this is no more than that.
+static const float Rounding = 0.0001;
+
+// A colour as differences are taken of it: how light it is, and how far its blue and its red are from that, each as much as it tells.
+float3 Weighed(float3 Colour)
+{
+	const float Light = dot(Colour, float3(0.299, 0.587, 0.114));
+	return float3(Light * 0.79, (Colour.b - Light) * 0.065, (Colour.r - Light) * 0.07);
+}
+
+// All from here on is asked of weighed colours.
+float Difference(float3 A, float3 B)
+{
+	const float3 By = abs(A - B);
+	return By.x + By.y + By.z;
+}
+
+bool IsSame(float3 A, float3 B)
+{
+	return Difference(A, B) < Alike;
+}
+
+// A quarter turn after another, so that the corner asked for is always the one at the right below.
+int2 Turned(int2 Way, uint Quarters)
+{
+	return Quarters == 0 ? Way : (Quarters == 1 ? int2(-Way.y, Way.x) : (Quarters == 2 ? -Way : int2(Way.y, -Way.x)));
+}
+
+// A place in a pixel as seen from a corner's side: 0 in its middle, up to a half to the right and down.
+float2 SideOf(float2 In, uint Quarters)
+{
+	return Quarters == 0 ? In : (Quarters == 1 ? float2(In.y, -In.x) : (Quarters == 2 ? -In : float2(-In.y, In.x)));
+}
+
+float Beyond(float Way, float Width)
+{
+	return saturate(Way / Width + 0.5);
+}
+
+// How far a place is past the edges that lie flat and steep across a corner. No edge comes farther in than these two.
+float2 PastSlopes(float2 Side)
+{
+	return float2(0.5 * Side.x + Side.y, Side.x + 0.5 * Side.y) - 0.25;
+}
+
+// Width is how much of a pixel an edge is soft.
+bool IsNear(float2 Side, float Width)
+{
+	const float2 Past = PastSlopes(Side);
+	return max(Past.x, Past.y) > -0.5 * Width;
+}
+
+// A pixel and what lies around it, as one of its corners sees them.
+struct FAround
+{
+	float3 Own;
+	float3 Up;
+	float3 UpRight;
+	float3 Left;
+	float3 Right;
+	float3 DownLeft;
+	float3 Down;
+	float3 DownRight;
+	float3 FarRight;
+	float3 FarRightDown;
+	float3 FarDown;
+	float3 FarDownRight;
+};
+
+// How much of the colour beyond an edge is seen at a place, for a corner whose pixel is of another colour than those to the right and below.
+float ShareBeyond(FAround It, float2 Side, float Width)
+{
+	const float Along = Difference(It.Own, It.UpRight) + Difference(It.Own, It.DownLeft) + Difference(It.DownRight, It.FarRight) + Difference(It.DownRight, It.FarDown)
+		+ 4 * Difference(It.Down, It.Right);
+	const float Across = Difference(It.Down, It.Left) + Difference(It.Down, It.FarDownRight) + Difference(It.Right, It.FarRightDown) + Difference(It.Right, It.Up)
+		+ 4 * Difference(It.Own, It.DownRight);
+	const bool bIsCorner = (!IsSame(It.Right, It.Up) && !IsSame(It.Right, It.UpRight)) || (!IsSame(It.Down, It.Left) && !IsSame(It.Down, It.DownLeft))
+		|| (IsSame(It.Own, It.DownRight) && ((!IsSame(It.Right, It.FarRight) && !IsSame(It.Right, It.FarRightDown))
+			|| (!IsSame(It.Down, It.FarDown) && !IsSame(It.Down, It.FarDownRight))))
+		|| IsSame(It.Own, It.DownLeft) || IsSame(It.Own, It.UpRight);
+	const float Flat = Difference(It.Right, It.DownLeft);
+	const float Steep = Difference(It.Down, It.UpRight);
+	const bool bIsFlat = 2 * Flat <= Steep + Rounding && !IsSame(It.Own, It.DownLeft) && !IsSame(It.Left, It.DownLeft);
+	const bool bIsSteep = Flat >= 2 * Steep - Rounding && !IsSame(It.Own, It.UpRight) && !IsSame(It.Up, It.UpRight);
+	const float2 Past = PastSlopes(Side);
+	const float Farthest = max(Side.x + Side.y - 0.5, max(bIsFlat ? Past.x : -1, bIsSteep ? Past.y : -1));
+	return Along < Across - Rounding && bIsCorner ? Beyond(Farthest, Width) : 0;
+}
+
+// Which of the two that colour is.
+bool IsOfRight(FAround It)
+{
+	return Difference(It.Own, It.Right) <= Difference(It.Own, It.Down) + Rounding;
+}
